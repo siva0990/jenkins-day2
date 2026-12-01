@@ -6,71 +6,77 @@ trigger:
       - dev
 
 pool:
-  vmImage: ubuntu-latest
+  name: siva-agent
+
+variables:
+  - group: siva-secrets
 
 stages:
-- stage: Init
-  displayName: Terraform Init
-  jobs:
-  - job: InitJob
-    steps:
-    - checkout: self
-    - script: |
-        sudo apt-get update
-        sudo apt-get install -y unzip
-        curl -fsSLO https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip
-        unzip terraform_1.9.8_linux_amd64.zip
-        sudo install terraform /usr/local/bin/terraform
-        terraform init -input=false
-      displayName: Terraform Init
+  - stage: Init
+    displayName: Terraform Init
+    jobs:
+      - job: InitJob
+        steps:
+          - checkout: self
 
-- stage: Plan
-  displayName: Terraform Plan
-  dependsOn: Init
-  jobs:
-  - job: PlanJob
-    steps:
-    - checkout: self
-    - script: |
-        sudo apt-get update
-        sudo apt-get install -y unzip
-        curl -fsSLO https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip
-        unzip terraform_1.9.8_linux_amd64.zip
-        sudo install terraform /usr/local/bin/terraform
-        terraform init -input=false
-        terraform plan -input=false -out=tfplan
-      displayName: Terraform Plan
-    - publish: tfplan
-      artifact: tfplan
+          - bash: |
+              terraform version
+              terraform init -input=false
+            displayName: Terraform Init
 
-- stage: Apply
-  displayName: Terraform Apply
-  dependsOn: Plan
-  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
-  jobs:
-  - job: Approval
-    displayName: Manual Approval
-    pool: server
-    timeoutInMinutes: 1440
-    steps:
-    - task: ManualValidation@0
-      timeoutInMinutes: 1440
-      inputs:
-        instructions: Approve to continue Terraform Apply.
-        onTimeout: reject
-  - job: ApplyJob
+          - bash: |
+              if [ -n "$DEMO_SECRET" ]; then
+                echo "Secret variable is available."
+              else
+                echo "Secret variable is missing."
+                exit 1
+              fi
+            displayName: Verify Secret Variable
+            env:
+              DEMO_SECRET: $(demoSecret)
+
+  - stage: Plan
+    displayName: Terraform Plan
+    dependsOn: Init
+    jobs:
+      - job: PlanJob
+        steps:
+          - checkout: self
+
+          - bash: |
+              terraform init -input=false
+              terraform plan -input=false -out=tfplan
+            displayName: Terraform Plan
+
+          - publish: tfplan
+            artifact: tfplan
+
+  - stage: Apply
     displayName: Terraform Apply
-    dependsOn: Approval
-    steps:
-    - checkout: self
-    - download: current
-      artifact: tfplan
-    - script: |
-        sudo apt-get update
-        sudo apt-get install -y unzip
-        curl -fsSLO https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip
-        unzip terraform_1.9.8_linux_amd64.zip
-        sudo install terraform /usr/local/bin/terraform
-        terraform init -input=false
-        terraform apply -input=false -auto-approve "$(Pipeline.Workspace)/tfplan/tfplan"
-      displayName: Terraform Apply
+    dependsOn: Plan
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+    jobs:
+      - job: Approval
+        displayName: Approval before Apply
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@0
+            timeoutInMinutes: 1440
+            inputs:
+              instructions: 'Review the Terraform plan and approve to continue with Apply.'
+              onTimeout: reject
+
+      - job: ApplyJob
+        displayName: Terraform Apply
+        dependsOn: Approval
+        steps:
+          - checkout: self
+
+          - download: current
+            artifact: tfplan
+
+          - bash: |
+              terraform init -input=false
+              terraform apply -input=false -auto-approve "$(Pipeline.Workspace)/tfplan/tfplan"
+            displayName: Terraform Apply
